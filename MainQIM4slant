@@ -1,0 +1,1286 @@
+    clc
+    clear all;
+    blocksize = 4;
+    load position;
+    k = 1;
+    m = 1;
+    H = 'safari16.bmp';%'athens.bmp';'butrfly1.jpg';'fiore.jpg';'safari04.jpg';'safari10.jpg';'safari16.bmp';'seascape.bmp';'barnfall.bmp';'sailboat.bmp';'salzburg.bmp';'portofino.bmp';
+    W = 'ldu3232.jpg';%W ='ldu3232.jpg';'qq.jpg';
+    Host = imread(H);
+    Water = imread(W);
+    lenw = size(Water,1) * size(Water,2) * 8;       
+    A =0.5*[1, 1, 1, 1;3/sqrt(5), 1/sqrt(5), -1/sqrt(5), -3/sqrt(5);1, -1, -1, 1;1/sqrt(5), -3/sqrt(5), 3/sqrt(5), -1/sqrt(5)];
+    T = 63;                 
+    % 生成随机密钥
+    %key = [cryptorandn(1, 1), cryptorandn(1, 1), 1+0.5*cryptorandn(1, 1)];
+    key=[0.5,0.5,1.4];
+    save('secret_key.mat', 'key');  % 保存密钥文件
+    % 使用时加载
+    load('secret_key.mat');
+    for level = 1:3
+        temp1 = Water(:,:,level);
+        AfterLASM =  encry2DLASM_1(temp1, key);       
+        levelwatermark(level,:) = gainlevelwatermark(AfterLASM);
+    end 
+    t1 = cputime;
+    %水印嵌入
+    for level = 1:3
+        if level==1
+        Qfac =0.78*T;
+        elseif level==2
+            Qfac= 0.94*T; 
+        else 
+            Qfac= T;
+        end
+        Hostlevel = double(Host(:,:,level));
+        Waterold = levelwatermark(level,:);
+        [Hr, Hc] = size(Hostlevel);  
+        for counter = 1:lenw/2
+            i = position(1,counter); % 根据position取出应该的嵌入位置
+            j = position(2,counter);
+            watermark1 = Waterold(1,counter*2-1); % 根据水印序列取出水印位
+            watermark2 = Waterold(1,counter*2); 
+            block = Hostlevel((i-1)*blocksize+1:(i-1)*blocksize+blocksize,(j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+            S=A*block*A';        
+            lmt = round(S(1,1) / Qfac);
+            if watermark1 == '0' && watermark2 == '0'
+                wat = 0;
+            elseif watermark1 == '0' && watermark2 == '1'
+                wat = 1;
+            elseif watermark1 == '1' && watermark2 == '0'
+                wat = 2;
+            else 
+                wat = 3;
+            end      %转为四进制
+
+            if wat==0  
+                    S(1,1) = lmt * Qfac - (0.375*Qfac);
+            elseif wat==1
+                    S(1,1) = lmt * Qfac - (0.125*Qfac);     
+            elseif wat==3
+                    S(1,1) = lmt * Qfac + (0.125*Qfac);     
+            else 
+                    S(1,1) = lmt * Qfac + (0.375*Qfac);
+            end 
+          blocknew= A'*S*A;
+          Hostlevel((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+                     (j-1)*blocksize+1:(j-1)*blocksize+blocksize) = blocknew; 
+        end
+        watermarkedim(:,:,level) = Hostlevel;
+        ssim(level) = colorssim(watermarkedim(:,:,level), Host(:,:,level));
+    end 
+    result(k,1) = cputime - t1;
+    imwrite(uint8(watermarkedim), 'watermarked.bmp');
+    psnrval(k,1) = colorpsnr(watermarkedim, Host);
+    ssimval(k,1) = (ssim(1) + ssim(2) + ssim(3)) / 3;
+    fprintf('嵌入完成: PSNR=%.2f dB, SSIM=%.4f\n', psnrval(k,1), ssimval(k,1));
+    subplot(131), imshow(Host),title('原始图像');
+    subplot(132), imshow(uint8(watermarkedim)), ...
+        title(['PSNR=', num2str(psnrval(k,1)), 'SSIM=', num2str(ssimval(k,1))]);
+    subplot(133), imshow(Water), title('原始水印');
+    %水印提取
+    t2 = cputime;
+    watermarkedim_extract = double(imread('watermarked.bmp'));
+    for level = 1:3
+        wa = watermarkedim_extract(:,:,level);
+        if level==1
+        Qfac = 0.78*T;
+        elseif level==2
+            Qfac = 0.94*T;
+        else 
+            Qfac = T;
+        end
+        for counter = 1:lenw/2
+        i = position(1,counter);
+        j = position(2,counter);                         
+        block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+                      (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+
+        S=A*block*A';         
+        value   = S(1,1);
+        Rext    = round(value / Qfac);                 
+        delta   = value - Rext * Qfac;      
+        cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+        [~, idx] = min(abs(delta - cand));  
+        switch idx
+            case 1, extracted_bits = '00';
+            case 2, extracted_bits = '01';
+            case 3, extracted_bits = '11';
+            case 4, extracted_bits = '10';
+        end
+        ExWater(1,counter*2-1) = extracted_bits(1);
+        ExWater(1,counter*2)   = extracted_bits(2);
+        end
+        wateronedim(level,:) = ExWater;
+    end
+    result(k,2) = cputime - t2;
+    %水印恢复
+    for level = 1:3
+        extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+        extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key); 
+    end
+    imwrite(uint8(extractlevelwatermark), 'extrwater.bmp');
+    ncval(k,1) = nc(uint8(extractlevelwatermark), uint8(Water));
+    subplot(133),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,1))]);
+    fprintf('提取完成: NC=%.4f\n', ncval(k,1));
+    fprintf('QIM量化步长: %.1f\n', Qfac);
+    fprintf('PSNR: %.2f dB, SSIM: %.4f, NC: %.4f\n', psnrval(k,1), ssimval(k,1), ncval(k,1));
+    fprintf('嵌入时间: %.2f秒, 提取时间: %.2f秒\n', result(k,1), result(k,2));
+
+% % JPEG2000 测试 一  
+% watermarkedim=imread('watermarked.bmp');
+% for QA=4
+%        for level=1:3
+%         imwrite(watermarkedim(:,:,level),'temp.bmp','jp2','compressionratio',QA);
+%         wb=double(imread('temp.bmp'));
+%         ttttt(:,:,level)=wb;     
+%         wa=wb;
+%         if level==1
+%         Qfac =0.78*T;
+%         elseif level==2
+%             Qfac= 0.94*T;
+%         else 
+%             Qfac= T;
+%         end
+%         for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A';
+%         %步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引
+%         ext     = mod(Rext,2);              
+%         delta   = value - Rext * Qfac;      % 残差
+%         %---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    %T/6
+%         %---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%         %---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%         end
+%         wateronedim(level,:) = ExWater;
+%        end
+%     total_bits = lenw; % 每个层次的总位数
+%     error_count = 0; % 错误位计数
+% 
+%     for level = 1:3
+%         for counter = 1:total_bits
+%             original_bit = levelwatermark(level, counter);
+%             extracted_bit = wateronedim(level, counter);
+% 
+%             if original_bit ~= extracted_bit 
+%                 error_count = error_count + 1;
+%             end
+%         end
+%     end
+% 
+%     ber = error_count / (total_bits * 3); % 总误码率
+%     disp(['误码率 (BER): ', num2str(ber)]);
+%     %水印回复
+%      for level=1:3
+%          extractlevelwatermark(:,:,level)=gainlevelimage(wateronedim(level,:));
+%          extractlevelwatermark(:,:,level) =decry2DLASM_1(extractlevelwatermark(:,:,level), key);    
+%      end
+%      m=m+1;
+%      imwrite(ttttt,'temp.bmp');
+%      psnrval(k,m)=colorpsnr(ttttt,Host);
+%      imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+%      ncval(k,m)=nc(uint8(extractlevelwatermark),uint8(Water));
+%      hand=figure(QA+10);
+%      set(gcf, 'Position', [100, 100, 800, 300]);
+%      subplot(121),imshow( uint8(extractlevelwatermark)),title(['JPEG2000 CR=',num2str(QA),' NC=',num2str(ncval(k,m))]);
+%      subplot(122),imshow(uint8(ttttt)),title(['PSNR=',num2str(psnrval(k,m)),'dB']);
+% end
+
+% JPEG测试二  
+clear  extractlevelwatermark
+watermarkedim=imread('watermarked.bmp');
+ for QA=40
+    for level=1:3
+      imwrite(watermarkedim(:,:,level),'temp.bmp','jpg','quality',QA);
+      wb=double(imread('temp.bmp'));
+      ttttt(:,:,level)=wb;
+      wa=wb;%%su1
+      if level==1
+         Qfac =0.78*T;
+         elseif level==2
+             Qfac= 0.94*T;
+         else 
+             Qfac= T;
+       end
+       for counter = 1:lenw/2
+        i = position(1,counter);
+        j = position(2,counter);
+        block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+                      (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+        S=A*block*A'; 
+        % 步骤2：QIM提取
+            value   = S(1,1);
+            Rext    = round(value / Qfac);      % 区间索引
+            ext     = mod(Rext,2);              % 0=偶 1=奇
+            delta   = value - Rext * Qfac;      % 残差
+            % ---- 4 个候选电平 ----
+            cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    %T/6
+            % ---- 最近邻判决 ----
+            [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+            % ---- 映射回 2 bit ----
+        if idx==1,  extracted_bits='00';  end
+        if idx==2,  extracted_bits='01';  end
+        if idx==4,  extracted_bits='10';  end
+        if idx==3,  extracted_bits='11';  end
+        ExWater(1,counter*2-1) = extracted_bits(1);
+        ExWater(1,counter*2)   = extracted_bits(2);
+        end
+        wateronedim(level,:)=ExWater;        
+    end
+total_bits = lenw; % 每个层次的总位数
+error_count = 0; % 错误位计数
+
+for level = 1:3
+    for counter = 1:total_bits
+        original_bit = levelwatermark(level, counter);
+        extracted_bit = wateronedim(level, counter);
+
+        if original_bit ~= extracted_bit
+            error_count = error_count + 1;
+        end
+    end
+end
+    ber = error_count / (total_bits * 3); % 总误码率
+    disp(['误码率 (BER): ', num2str(ber)]);
+% 水印回复
+for level=1:3
+    extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+    extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key); 
+    ncval(k,1)=nc(uint8(extractlevelwatermark(:,:,level)),uint8(Water(:,:,level)));
+end
+    imwrite(ttttt,'temp.bmp');
+    psnrval(k,1)=colorpsnr(ttttt,Host);
+    imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+    ncval(k,1)=nc(uint8(extractlevelwatermark),uint8(Water));
+    subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,1))]);
+    subplot(122),imshow(uint8(ttttt)),title([num2str(QA),'  PSNRr=',num2str(psnrval(k,1))]);
+    name=[H(1:length(H)-4),'JPEG_', num2str(QA),'-',W(1:length(W)-4),'.fig'];
+k=k+1;
+ end 
+
+%椒盐噪声
+a=imread('watermarked.bmp');
+for QQ=5 
+   wb=imnoise(a,'salt & pepper',0.001*QQ);  %salt & pepper
+   imwrite(wb,'temp.bmp');
+ %  imshow(wb);
+  for level=1:3
+     ws=double(wb(:,:,level));
+     wa=ws;
+        if level==1
+        Qfac =0.78*T;
+        elseif level==2
+            Qfac= 0.94*T;
+        else 
+            Qfac= T;
+        end
+        for counter = 1:lenw/2
+        i = position(1,counter);
+        j = position(2,counter);                         
+        block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+                      (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+        S=A*block*A'; 
+        % 步骤2：QIM提取
+        value   = S(1,1);
+        Rext    = round(value / Qfac);      % 区间索引             
+        delta   = value - Rext * Qfac;      % 残差
+        % ---- 4 个候选电平 ----
+            cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+            % ---- 最近邻判决 ----
+            [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+            % ---- 映射回 2 bit ----
+        if idx==1,  extracted_bits='00';  end
+        if idx==2,  extracted_bits='01';  end
+        if idx==4,  extracted_bits='10';  end
+        if idx==3,  extracted_bits='11';  end
+        ExWater(1,counter*2-1) = extracted_bits(1);
+        ExWater(1,counter*2)   = extracted_bits(2);
+        end
+     wateronedim(level,:)=ExWater;
+
+  end
+ total_bits = lenw; % 每个层次的总位数
+error_count = 0; % 错误位计数
+
+for level = 1:3
+    for counter = 1:total_bits
+        original_bit = levelwatermark(level, counter);
+        extracted_bit = wateronedim(level, counter);
+
+        if original_bit ~= extracted_bit
+            error_count = error_count + 1;
+        end
+    end
+end
+ber = error_count / (total_bits * 3); % 总误码率
+disp(['误码率 (BER): ', num2str(ber)]);
+%水印回复
+for level=1:3
+        extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+        extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key); 
+end
+psnrval(k,m)=colorpsnr(wb,Host);
+imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+ncval(k,m)=nc(uint8(extractlevelwatermark),uint8(Water));
+hand=figure(QQ);
+subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,m))]);
+subplot(122),imshow(uint8(wb)),title([num2str(QQ),' PSNR=',num2str(psnrval(k,m))]);
+name=[H(1:length(H)-4),'gaussian-', num2str(0.001*QQ),'-',W(1:length(W)-4),'.fig'];
+saveas(hand,name);
+m=m+1;
+end
+
+% % Butterlow-pass filtering 低通滤波
+% watermarkedim=imread('watermarked.bmp');
+%  for QQ=5
+%     for level=1:3
+%         Ib=watermarkedim(:,:,level);
+%         f=double(Ib);
+%         g=fft2(f);
+%         g=fftshift(g);
+%         [N1,N2]=size(g);
+%         d0=100;
+%         n1=fix(N1/2);
+%         n2=fix(N2/2);
+%         for i=1:N1
+%             for j=1:N2
+%                 d=sqrt((i-n1)^2+(j-n2)^2);
+%                 h=1/(1+0.414*(d/d0)^(2*QQ));
+%                 result(i,j)=h*g(i,j);
+%             end
+%         end
+%         result=ifftshift(result);
+%         X2=ifft2(result);
+%         X3=uint8(real(X2));
+%         ttttt(:,:,level)=X3;
+%         wb=double(X3);
+%         wa=wb;
+%         if level==1
+%         Qfac =0.78*T;
+%         elseif level==2
+%             Qfac= 0.94*T;
+%         else 
+%             Qfac= T;
+%         end
+%         for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);                         
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A'; 
+%         % 步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引             
+%         delta   = value - Rext * Qfac;      % 残差
+%         % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%             % ---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%         end
+%      wateronedim(level,:)=ExWater;
+%     end
+%  total_bits = lenw; % 每个层次的总位数
+% error_count = 0; % 错误位计数
+% 
+% for level = 1:3
+%     for counter = 1:total_bits
+%         original_bit = levelwatermark(level, counter);
+%         extracted_bit = wateronedim(level, counter);
+% 
+%         if original_bit ~= extracted_bit
+%             error_count = error_count + 1;
+%         end
+%     end
+% end
+% 
+% ber = error_count / (total_bits * 3); % 总误码率
+% disp(['误码率 (BER): ', num2str(ber)]);
+% %%水印回复
+% for level=1:3
+%     extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%     extractlevelwatermark(:,:,level) = LASM_decrypt(extractlevelwatermark(:,:,level), key); 
+% end
+% imwrite(ttttt,'temp.bmp');
+% psnrval(k,QQ)=colorpsnr(ttttt,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,QQ)=colornc(uint8(extractlevelwatermark),uint8(Water));
+% hand=figure(QQ);
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,QQ))]);
+% subplot(122),imshow(uint8(ttttt)),title([num2str(QQ),'  PSNRr=',num2str(psnrval(k,QQ))]);
+% name=[H(1:length(H)-4),'ButterLowpass', '-',num2str(QQ),'-',W(1:length(W)-4),'.fig'];
+% % saveas(hand,name);
+% % resultdd(1,QQ)=psnrval;
+% % resultdd(2,QQ)=ncval;
+%  end
+
+% %平移攻击
+% watermarkedim=imread('watermarked.bmp');
+% attacked1=TranslatingAttack(watermarkedim,10,10);
+% attackedimg=TranslatingAttack(attacked1,-10,-10);
+% figure(8);
+% subplot(133);imshow(attackedimg);
+% for level=1:3
+%     ws=double(attackedimg(:,:,level));
+%     waterposition=1;
+%     wa=ws;
+%     if level==1
+%         Qfac =0.78*T;
+%     elseif level==2
+%         Qfac= 0.94*T;
+%     else 
+%         Qfac= T;
+%     end
+%     for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);                         
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A'; 
+%         % 步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引             
+%         delta   = value - Rext * Qfac;      % 残差
+%         % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%             % ---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%      end
+%      wateronedim(level,:) = ExWater;
+% end
+% q=0;
+%             for level=1:3
+%                 for i=1:8192
+%                     if wateronedim(level,i)~=levelwatermark(level,i)
+%                         q=q+1;
+%                     end
+%                 end
+%             end
+%             ber=q/(8192*3);
+% %%水印回复
+% for level=1:3
+%      extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%      extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);    
+% end
+% 
+% psnrval(k,1)=colorpsnr(attackedimg,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,1)=nc(uint8(extractlevelwatermark),uint8(Water));
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc/ber=',num2str(ncval(k,1)),'/',num2str(ber)]);
+% subplot(122),imshow(uint8(attackedimg));
+% imwrite(uint8(extractlevelwatermark),'AAAtranslating.jpg');
+
+%  %剪切
+%  for QQ=4
+%    wb=imread('watermarked.bmp');
+%     wb(1:64*QQ,1:64*QQ,:)=0; % Cropping attack
+%    % wb(1:280,1:280,:)=0; % Cropping attack
+%    % wb(1:256,1:256,:)=0;  %left25
+%    % wb(1:256,257:512,:)=0; %Right25
+%    % wb(1:280,232:512,:)=1;  %right30
+%    imwrite(wb,'temp.bmp');
+% for level=1:3
+%     ws=double(wb(:,:,level));
+%     wa=ws;
+%     if level==1
+%         Qfac =0.78*T;
+%         elseif level==2
+%             Qfac= 0.94*T;
+%         else 
+%             Qfac= T;
+%     end
+%     for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);                         
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A'; 
+%         % 步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引             
+%         delta   = value - Rext * Qfac;      % 残差
+%         % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%             % ---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%      end
+%      wateronedim(level,:)=ExWater;
+% end
+%  q=0;
+%             for level=1:3
+%                 for i=1:8192
+%                     if wateronedim(level,i)~=levelwatermark(level,i)
+%                         q=q+1;
+%                     end
+%                 end
+%             end
+%             ber=q/(8192*3);
+% %%水印回复
+% for level=1:3
+%       extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%      extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);
+% end
+% 
+% psnrval(k,m)=colorpsnr(wb,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,m)=nc(uint8(extractlevelwatermark),uint8(Water));
+% % % % hand=figure(1+QQ);
+% figure(5);
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc/ber=',num2str(ncval(k,m)),'\',num2str(ber)]);
+% subplot(122),imshow(uint8(wb)),title([num2str(QQ),'  PSNRr=',num2str(psnrval(k,m))]);
+% name=[H(1:length(H)-4),'Crop_', num2str(QQ*0.125),'-',W(1:length(W)-4),'.fig'];
+% % saveas(hand,name);
+% % result(1,QQ)=psnrval;
+% % result(2,QQ)=ncval;
+% m=m+1;
+% imwrite(uint8(extractlevelwatermark),'AAACropping.jpg');
+%  end
+% % %缩放攻击
+%  a=imread('watermarked.bmp');
+% for QQ=8
+%    wb=imresize(a,QQ*0.5); 
+%    wb=imresize(wb,[512 512]);
+%    imwrite(wb,'temp.bmp');
+%    for level=1:3
+%     ws=double(wb(:,:,level));
+%     waterposition=1;
+%         wa=ws;
+%         if level==1
+%         Qfac =0.78*T;
+%         elseif level==2
+%             Qfac= 0.94*T;
+%         else 
+%             Qfac= T;
+%         end
+%         for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);                         
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A'; 
+%         % 步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引             
+%         delta   = value - Rext * Qfac;      % 残差
+%         % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%             % ---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%         end
+%        wateronedim(level,:)=ExWater;
+%  end
+% % 
+% total_bits = lenw; % 每个层次的总位数
+% error_count = 0; % 错误位计数
+% for level = 1:3
+%     for counter = 1:total_bits
+%         original_bit = levelwatermark(level, counter);
+%         extracted_bit = wateronedim(level, counter);
+% 
+%         if original_bit ~= extracted_bit
+%             error_count = error_count + 1;
+%         end
+%     end
+% end
+% 
+% ber = error_count / (total_bits * 3); % 总误码率
+% disp(['误码率 (BER): ', num2str(ber)]);
+% %水印回复
+% for level=1:3
+%       extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%       extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);
+% end
+% m=m+1;
+% psnrval(k,m)=colorpsnr(wb,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,m)=nc(uint8(extractlevelwatermark),uint8(Water));
+% hand=figure(QQ+2);
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,m))]);
+% subplot(122),imshow(uint8(wb)),title([num2str(QQ),'  PSNRr=',num2str(psnrval(k,m))]);
+% name=[H(1:length(H)-4),'Resize_', num2str(QQ),'-',W(1:length(W)-4),'.fig'];psnrval(k,m)=colorpsnr(wb,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,m)=nc(uint8(extractlevelwatermark),uint8(Water));
+% hand=figure(QQ+2);
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,m))]);
+% subplot(122),imshow(uint8(wb)),title([num2str(QQ),'  PSNRr=',num2str(psnrval(k,m))]);
+% name=[H(1:length(H)-4),'Resize_', num2str(QQ*0.5),'-',W(1:length(W)-4),'.fig'];
+% % saveas(hand,name);
+% % result(1,QQ)=psnrval;
+% % result(2,QQ)=ncval;
+% k=k+1;
+% end
+% 
+% %中值滤波Median filter
+% h = fspecial('average');%('gaussian');%, 50, 45);%%('average')%,'disk','gaussian',
+%  watermarkedim=imread('watermarked.bmp');
+%  for QQ=3
+%   %h = fspecial('average');%('gaussian');%, 50, 45);%%('average')%,'disk','gaussian',
+%   for level=1:3
+%       %%wb = imfilter(watermarkedim(:,:,level), h);
+%       wb=medfilt2(watermarkedim(:,:,level),[QQ,QQ]);
+%       ttttt(:,:,level)=wb;
+%       ws=double(wb);
+%        wa=ws;
+%         if level==1
+%         Qfac =0.78*T;
+%         elseif level==2
+%             Qfac= 0.94*T;
+%         else 
+%             Qfac= T;
+%         end
+%         for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);                         
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A'; 
+%         % 步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引             
+%         delta   = value - Rext * Qfac;      % 残差
+%         % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%             % ---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%         end
+%      wateronedim(level,:)=ExWater;
+% end
+%  total_bits = lenw; % 每个层次的总位数
+% error_count = 0; % 错误位计数
+% 
+% for level = 1:3
+%     for counter = 1:total_bits
+%         original_bit = levelwatermark(level, counter);
+%         extracted_bit = wateronedim(level, counter);
+% 
+%         if original_bit ~= extracted_bit
+%             error_count = error_count + 1;
+%         end
+%     end
+% end
+% ber = error_count / (total_bits * 3); % 总误码率
+% disp(['误码率 (BER): ', num2str(ber)]);
+% %%%水印回复
+% for level=1:3
+%       extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%       extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);
+% end
+%  m=m+1;
+% imwrite(ttttt,'temp.bmp');
+% psnrval(k,m)=colorpsnr(ttttt,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,m)=nc(uint8(extractlevelwatermark),uint8(Water));
+% hand=figure(QQ+2);
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,m))]);
+% subplot(122),imshow(uint8(ttttt)),title([num2str(QQ),'  PSNRr=',num2str(psnrval(k,m))]);
+% name=[H(1:length(H)-4),'Median-', num2str(QQ),'-',W(1:length(W)-4),'.fig'];
+% % saveas(hand,name);
+% % result(1,QQ)=psnrval;
+% % result(2,QQ)=ncval;
+%  end
+% 
+% %旋转攻击rotate
+%  for Q=15
+%     watermarkedim=imread('watermarked.bmp');
+%     s1=imrotate(watermarkedim,Q);
+%     s2=imrotate(s1,-Q);
+%     s3=imresize(s2,[512 512]);
+%     attackedimg=RemovingBlackEdges(s3,512,512);
+%     figure(1);
+%     subplot(131);imshow(s1);
+%     subplot(132);imshow(s2);
+%     subplot(133);imshow(attackedimg);
+% for level=1:3
+%     ws=double(attackedimg(:,:,level));        
+%     waterposition=1;
+%      wa=ws;
+%        if level==1
+%         Qfac =0.78*T;
+%         elseif level==2
+%             Qfac= 0.94*T;
+%         else 
+%             Qfac= T;
+%         end
+%         for counter = 1:lenw/2
+%         i = position(1,counter);
+%         j = position(2,counter);                         
+%         block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%         S=A*block*A'; 
+%         % 步骤2：QIM提取
+%         value   = S(1,1);
+%         Rext    = round(value / Qfac);      % 区间索引             
+%         delta   = value - Rext * Qfac;      % 残差
+%         % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+%             % ---- 映射回 2 bit ----
+%         if idx==1,  extracted_bits='00';  end
+%         if idx==2,  extracted_bits='01';  end
+%         if idx==4,  extracted_bits='10';  end
+%         if idx==3,  extracted_bits='11';  end
+%         ExWater(1,counter*2-1) = extracted_bits(1);
+%         ExWater(1,counter*2)   = extracted_bits(2);
+%         end
+%      wateronedim(level,:)=ExWater;
+% end
+% total_bits = lenw; % 每个层次的总位数
+% error_count = 0; % 错误位计数
+% 
+% for level = 1:3
+%     for counter = 1:total_bits
+%         original_bit = levelwatermark(level, counter);
+%         extracted_bit = wateronedim(level, counter);
+% 
+%         if original_bit ~= extracted_bit
+%             error_count = error_count + 1;
+%         end
+%     end
+% end
+% 
+% ber = error_count / (total_bits * 3); % 总误码率
+% disp(['误码率 (BER): ', num2str(ber)]);
+% %%水印回复
+% for level=1:3
+%        extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%        extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);
+% end
+% psnrval(k,1)=colorpsnr(attackedimg,Host);
+% imwrite(uint8(extractlevelwatermark),'extrwater.bmp')
+% ncval(k,1)=nc(uint8(extractlevelwatermark),uint8(Water));
+% hand=figure(Q+2);
+% subplot(121),imshow( uint8(extractlevelwatermark)),title(['Extracted Watermark nc=',num2str(ncval(k,1))]);
+% subplot(122),imshow(uint8(attackedimg)),title([num2str(Q),'  PSNRr=',num2str(psnrval(k,1))]);
+% name=[H(1:length(H)-4),'Rotaion5', num2str(Q),W(1:length(W)-4),'.fig'];
+% % saveas(hand,name);
+% % result(1,QQ)=psnrval;
+% % result(2,QQ)=ncval;
+%  end
+
+% % 混合攻击JPEG+Salt&pepper噪声noise
+% watermarkedim = imread('watermarked.bmp');
+% [H, W, ~] = size(watermarkedim);
+% % 攻击参数设置
+% JPEG_qualities = 70; % 可以改为数组如[70, 80, 90]
+% noise_levels = 5;   % 可以改为数组如[1, 3, 5, 7, 10]
+% k = 1;
+% m = 1;
+% % 混合攻击实验主循环
+% for QA_idx = 1:length(JPEG_qualities)
+%     QA = JPEG_qualities(QA_idx);
+%     for QQ_idx = 1:length(noise_levels)
+%         QQ = noise_levels(QQ_idx);
+%         fprintf('正在进行JPEG QF=%d, 椒盐噪声强度=%d的实验...\n', QA, QQ);
+%         %% 第一步：JPEG压缩攻击
+%         for level = 1:3
+%             % 对每个通道进行JPEG压缩
+%             imwrite(watermarkedim(:,:,level), 'temp_jpeg.bmp', 'jpg', 'quality', QA);
+%             jpeg_layer = double(imread('temp_jpeg.bmp'));
+%             if level == 1
+%                 jpeg_attacked = zeros(size(watermarkedim));
+%             end
+%             jpeg_attacked(:,:,level) = jpeg_layer;
+%         end
+%         %% 第二步：椒盐噪声攻击
+%         noise_density = 0.001 * QQ;
+%         mixed_attack = imnoise(uint8(jpeg_attacked), 'salt & pepper', noise_density);
+%         %% 第三步：提取水印
+%         for level = 1:3
+%             wb = double(mixed_attack(:,:,level));
+%             wa = wb; % 复制一份
+%             % 设置量化步长
+%             if level == 1
+%                 Qfac = 0.78 * T;
+%             elseif level == 2
+%                 Qfac = 0.94 * T;
+%             else
+%                 Qfac = T;
+%             end
+%             % 提取水印位
+%             for counter = 1:lenw/2
+%                 i = position(1, counter);
+%                 j = position(2, counter);
+%                 block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                           (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%                 S = A * block * A';
+%                 % QIM提取
+%                 value = S(1, 1);
+%                 Rext = round(value / Qfac);
+%                 delta = value - Rext * Qfac;
+% 
+%                 % 4个候选电平
+%                 cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];
+%                 [~, idx] = min(abs(delta - cand));
+% 
+% 
+%                 % 映射回2 bit
+%                 if idx == 1
+%                     extracted_bits = '00';
+%                 elseif idx == 2
+%                     extracted_bits = '01';
+%                 elseif idx == 4
+%                     extracted_bits = '10';
+%                 elseif idx == 3
+%                     extracted_bits = '11';
+%                 end
+% 
+%                 ExWater(1, counter*2-1) = extracted_bits(1);
+%                 ExWater(1, counter*2) = extracted_bits(2);
+%             end
+%             wateronedim(level, :) = ExWater;
+%         end
+%         %% 第四步：计算误码率(BER)
+%         total_bits = lenw;
+%         error_count = 0;
+% 
+%         for level = 1:3
+%             for counter = 1:total_bits
+%                 original_bit = levelwatermark(level, counter);
+%                 extracted_bit = wateronedim(level, counter);
+% 
+%                 if original_bit ~= extracted_bit
+%                     error_count = error_count + 1;
+%                 end
+%             end
+%         end
+%         ber = error_count / (total_bits * 3);
+%         berval(QA_idx, QQ_idx) = ber;
+%         disp(['混合攻击误码率 (BER): ', num2str(ber)]);
+% 
+%         %% 第五步：水印恢复
+%         for level = 1:3
+%             extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%             extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);
+%         end
+% 
+%         %% 第六步：计算性能指标
+%         % 计算PSNR
+%         psnrval(QA_idx, QQ_idx) = colorpsnr(double(mixed_attack), double(Host));
+% 
+%         % 计算NC
+%         imwrite(uint8(extractlevelwatermark), 'extrwater_mixed.bmp');
+%         ncval(QA_idx, QQ_idx) = nc(uint8(extractlevelwatermark), uint8(Water));
+% 
+%         % 显示提取的水印
+%         subplot(1, 2, 1);
+%         imshow(uint8(extractlevelwatermark));
+%         title_str = sprintf('Extracted Watermark\nNC=%.4f', ncval(QA_idx, QQ_idx));
+%         title(title_str);
+% 
+%         % 显示攻击后的图像
+%         subplot(1, 2, 2);
+%         imshow(uint8(mixed_attack));
+%         title_str = sprintf('JPEG QF=%d + Noise=%d\nPSNR=%.2f dB', QA, QQ, psnrval(QA_idx, QQ_idx));
+%         title(title_str);
+% 
+%         % 保存结果图像
+%         name = sprintf('mixed_attack_QF%d_noise%d.fig', QA, QQ);
+%         saveas(gcf, name);
+% 
+%         fprintf('实验完成: PSNR=%.2f dB, NC=%.4f, BER=%.6f\n\n', ...
+%                 psnrval(QA_idx, QQ_idx), ncval(QA_idx, QQ_idx), berval(QA_idx, QQ_idx));
+% 
+%         m = m + 1;
+%     end
+%     k = k + 1;
+% end
+
+% %JPEG2000+Scaling组合攻击
+% %读取水印图像
+% watermarkedim = imread('watermarked.bmp');
+% %攻击参数设置
+% QA_values = [4];      % JPEG2000压缩比
+% QQ_values = [1];      % 缩放因子（0.5倍）
+% %初始化结果存储
+% psnrval = [];
+% ncval = [];
+% ber_results = [];
+% 
+% % 组合攻击循环
+% m = 0;
+% for QA_idx = 1:length(QA_values)
+%     QA = QA_values(QA_idx);
+% 
+%     for QQ_idx = 1:length(QQ_values)
+%         QQ = QQ_values(QQ_idx);
+% 
+%         m = m + 1;
+%         fprintf('\n=== 组合攻击测试 %d ===\n', m);
+%         fprintf('JPEG2000压缩比: %d, 缩放因子: %.1f\n', QA, QQ*0.5);
+% 
+%         % ========== 步骤1: JPEG2000压缩攻击 ==========
+%         fprintf('执行JPEG2000压缩...\n');
+%         temp_compressed = [];
+% 
+%         % 对每个颜色通道进行JPEG2000压缩
+%         for level = 1:3
+%             imwrite(watermarkedim(:,:,level), 'temp_jp2.bmp', 'jp2', 'compressionratio', QA);
+%             wb_jp2 = double(imread('temp_jp2.bmp'));
+%             temp_compressed(:,:,level) = wb_jp2;
+%         end
+% 
+%         % 保存中间结果（可选）
+%         % imwrite(uint8(temp_compressed), 'temp_compressed.bmp');
+% 
+%         % ========== 步骤2: 缩放攻击 ==========
+%         fprintf('执行缩放攻击...\n');
+% 
+%         % 第一次缩放：缩小
+%         wb_scaled_down = imresize(uint8(temp_compressed), QQ*0.5);
+% 
+%         % 第二次缩放：恢复到原始尺寸
+%         wb_scaled = imresize(wb_scaled_down, [512 512]);  % 假设原始尺寸为512x512
+% 
+%         % 保存最终攻击后的图像
+%         final_attacked = double(wb_scaled);
+%         imwrite(uint8(final_attacked), 'temp_final_attacked.bmp');
+% 
+%         % ========== 步骤3: 从攻击后的图像中提取水印 ==========
+%         fprintf('提取水印...\n');
+% 
+%         for level = 1:3
+%             ws = final_attacked(:,:,level);
+%             ExWater = [];
+% 
+%             % 设置量化步长
+%             if level == 1
+%                 Qfac = 0.78 * T;
+%             elseif level == 2
+%                 Qfac = 0.94 * T;
+%             else
+%                 Qfac = T;
+%             end
+% 
+%             % 从每个块中提取水印位
+%             for counter = 1:lenw/2
+%                 i = position(1, counter);
+%                 j = position(2, counter);
+% 
+%                 % 提取块
+%                 block = ws((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                           (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+% 
+%                 % DCT变换
+%                 S = A * block * A';
+% 
+%                 % QIM提取
+%                 value = S(1,1);
+%                 Rext = round(value / Qfac);      % 区间索引
+%                 ext = mod(Rext, 2);
+%                 delta = value - Rext * Qfac;      % 残差
+% 
+%                 % 4个候选电平
+%                 cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];
+% 
+%                 % 最近邻判决
+%                 [~, idx] = min(abs(delta - cand));
+% 
+%                 % 映射回2 bit
+%                 if idx == 1
+%                     extracted_bits = '00';
+%                 elseif idx == 2
+%                     extracted_bits = '01';
+%                 elseif idx == 4
+%                     extracted_bits = '10';
+%                 elseif idx == 3
+%                     extracted_bits = '11';
+%                 else
+%                     extracted_bits = '00';  % 默认值
+%                 end
+% 
+%                 ExWater(1, counter*2-1) = extracted_bits(1);
+%                 ExWater(1, counter*2) = extracted_bits(2);
+%             end
+% 
+%             wateronedim(level,:) = ExWater;
+%         end
+% 
+%         % ========== 步骤4: 计算误码率 ==========
+%         fprintf('计算误码率...\n');
+%         total_bits = lenw;
+%         error_count = 0;
+% 
+%         for level = 1:3
+%             for counter = 1:total_bits
+%                 original_bit = levelwatermark(level, counter);
+%                 extracted_bit = wateronedim(level, counter);
+% 
+%                 if original_bit ~= extracted_bit
+%                     error_count = error_count + 1;
+%                 end
+%             end
+%         end
+% 
+%         ber = error_count / (total_bits * 3);
+%         ber_results(m) = ber;
+%         fprintf('误码率 (BER): %.4f\n', ber);
+% 
+%         % ========== 步骤5: 恢复水印图像 ==========
+%         fprintf('恢复水印图像...\n');
+% 
+%         for level = 1:3
+%             % 假设 gainlevelimage 和 LASM_decrypt 函数已定义
+%             extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%             extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key);
+%         end
+% 
+%         % ========== 步骤6: 计算评价指标 ==========
+%         % 计算PSNR（假设 colorpsnr 函数已定义）
+%         psnrval(k,m) = colorpsnr(final_attacked, Host);
+% 
+%         % 计算NC（假设 nc 函数已定义）
+%         imwrite(uint8(extractlevelwatermark), 'extrwater.bmp');
+%         ncval(k,m) = nc(uint8(extractlevelwatermark), uint8(Water));
+% 
+%         % ========== 步骤7: 显示结果 ==========
+%         hand = figure('Position', [100, 100, 1200, 400]);
+% 
+%         % 子图1: 提取的水印
+%         subplot(1, 4, 1);
+%         imshow(uint8(extractlevelwatermark));
+%         title(['Extracted Watermark', sprintf('\nNC=%.4f', ncval(k,m))]);
+% 
+%         % 子图2: 攻击后的图像
+%         subplot(1, 4, 2);
+%         imshow(uint8(final_attacked));
+%         title(['Attacked Image', sprintf('\nPSNR=%.2f dB', psnrval(k,m))]);
+% 
+%         % 子图3: 原始水印
+%         subplot(1, 4, 3);
+%         imshow(Water);
+%         title('Original Watermark');
+% 
+%         % 子图4: 原始宿主图像
+%         subplot(1, 4, 4);
+%         imshow(uint8(Host));
+%         title('Original Host');
+% 
+%         % 添加整体标题
+%         sgtitle(sprintf('组合攻击结果: JPEG2000 CR=%d + 缩放 %.1fx\nBER=%.4f', QA, QQ*0.5, ber));
+% 
+%         % ========== 步骤8: 保存结果 ==========
+%         name = sprintf('Combined_Attack_JP2_%d_Scale_%.1f.fig', QA, QQ*0.5);
+%         saveas(hand, name);
+% 
+%         fprintf('结果已保存到: %s\n', name);
+%         fprintf('PSNR: %.2f dB, NC: %.4f\n\n', psnrval(k,m), ncval(k,m));
+%     end
+% end
+% m = 0;
+% for QA_idx = 1:length(QA_values)
+%     QA = QA_values(QA_idx);
+% 
+%     for QQ_idx = 1:length(QQ_values)
+%         QQ = QQ_values(QQ_idx);
+%         m = m + 1;
+% 
+%         attack_params = sprintf('JP2:%d/S:%.1f', QA, QQ*0.5);
+% 
+%         fprintf('%-10d %-15s %-10.2f %-10.4f %-10.4f\n', ...
+%             m, attack_params, psnrval(k,m), ncval(k,m), ber_results(m));
+%     end
+% end
+
+% % 椒盐噪声 + 缩放 组合攻击
+% a = imread('watermarked.bmp');
+% for QQ = 5 
+%     % 步骤1: 先添加椒盐噪声
+%     wb_noise = imnoise(a, 'salt & pepper', 0.001*QQ);  % salt & pepper噪声
+% 
+%     % 步骤2: 再进行缩放攻击
+%     scale_factor = 4; % 缩放因子
+%     wb_scaled = imresize(wb_noise, scale_factor); 
+%     wb = imresize(wb_scaled, [512 512]); % 缩放回原尺寸
+% 
+%     imwrite(wb, 'temp.bmp');
+% 
+%     for level = 1:3
+%         ws = double(wb(:,:,level));
+%         wa = ws;
+% 
+%         if level == 1
+%             Qfac = 0.78*T;
+%         elseif level == 2
+%             Qfac = 0.94*T;
+%         else 
+%             Qfac = T;
+%         end
+% 
+%         for counter = 1:lenw/2
+%             i = position(1,counter);
+%             j = position(2,counter);                         
+%             block = wa((i-1)*blocksize+1:(i-1)*blocksize+blocksize, ...
+%                       (j-1)*blocksize+1:(j-1)*blocksize+blocksize);
+%             S = A*block*A'; 
+% 
+%             % 步骤2：QIM提取
+%             value = S(1,1);
+%             Rext = round(value / Qfac);      % 区间索引             
+%             delta = value - Rext * Qfac;      % 残差
+% 
+%             % ---- 4 个候选电平 ----
+%             cand = [-0.375*Qfac, -0.125*Qfac, 0.125*Qfac, 0.375*Qfac];    
+% 
+%             % ---- 最近邻判决 ----
+%             [~, idx] = min(abs(delta - cand));   % idx∈{1,2,3,4}
+% 
+%             % ---- 映射回 2 bit ----
+%             if idx == 1, extracted_bits = '00'; end
+%             if idx == 2, extracted_bits = '01'; end
+%             if idx == 4, extracted_bits = '10'; end
+%             if idx == 3, extracted_bits = '11'; end
+% 
+%             ExWater(1,counter*2-1) = extracted_bits(1);
+%             ExWater(1,counter*2)   = extracted_bits(2);
+%         end
+%         wateronedim(level,:) = ExWater;
+%     end
+% 
+%     total_bits = lenw; % 每个层次的总位数
+%     error_count = 0; % 错误位计数
+% 
+%     for level = 1:3
+%         for counter = 1:total_bits
+%             original_bit = levelwatermark(level, counter);
+%             extracted_bit = wateronedim(level, counter);
+% 
+%             if original_bit ~= extracted_bit
+%                 error_count = error_count + 1;
+%             end
+%         end
+%     end
+% 
+%     ber = error_count / (total_bits * 3); % 总误码率
+%     disp(['组合攻击 - 椒盐噪声强度: ', num2str(0.001*QQ), ...
+%           ', 缩放因子: ', num2str(scale_factor), ...
+%           ', 误码率 (BER): ', num2str(ber)]);
+% 
+%     % 水印恢复
+%     for level = 1:3
+%         extractlevelwatermark(:,:,level) = gainlevelimage(wateronedim(level,:));
+%         extractlevelwatermark(:,:,level) = decry2DLASM_1(extractlevelwatermark(:,:,level), key); 
+%     end
+% 
+%     psnrval(k,m) = colorpsnr(wb, Host);
+%     imwrite(uint8(extractlevelwatermark), 'extrwater.bmp');
+%     ncval(k,m) = nc(uint8(extractlevelwatermark), uint8(Water));
+% 
+%     hand = figure(QQ+10);
+%     subplot(121), imshow(uint8(extractlevelwatermark)), ...
+%         title(['Extracted Watermark nc=', num2str(ncval(k,m))]);
+%     subplot(122), imshow(uint8(wb)), ...
+%         title(['Noise:', num2str(0.001*QQ), ...
+%                ', Scale:', num2str(scale_factor), ...
+%                ' PSNR=', num2str(psnrval(k,m))]);
+% 
+%     name = [H(1:length(H)-4), 'salt_scale_', ...
+%             num2str(0.001*QQ), '_', num2str(scale_factor), ...
+%             '_', W(1:length(W)-4), '.fig'];
+%     saveas(hand, name);
+% 
+%     %result(1,QQ) = psnrval;
+%     %result(2,QQ) = ncval;
+%     m = m + 1;
+% end
+function extractwatermark=decry2DLASM_1(watermark,sk1) 
+    p=size(watermark,1);
+    q=size(watermark,2); %watermark is p×q
+    pai=3.14159265;
+    x1(1)=sk1(1);y1(1)=sk1(2);u1=sk1(3); 
+    for i=1:p*q
+       x1(i+1)=sin(pai*u1*(y1(i)+3)*x1(i)*(1-x1(i))); 
+       y1(i+1)=sin(pai*u1*(x1(i+1)+3)*y1(i)*(1-y1(i)));
+    end
+    s1=y1(2:length(y1));
+    [~,L]=sort(s1);
+            
+    for i=1:p*q
+        waterseq(L(i))=watermark(i);
+    end
+    extractwatermark=reshape(waterseq,p,q);
+end
+
+function str=encry2DLASM_1(watermark,sk1) %基于 2D-LASM 混沌系统的置乱,灰度图像
+    %sk=(x0,y0,u),% 步骤1：初始化参数
+    p=size(watermark,1);
+    q=size(watermark,2); %watermark is p×q
+    pai=3.14159265;
+    x1(1)=sk1(1);y1(1)=sk1(2);u1=sk1(3); % 密钥初始化混沌系统的初始值
+    for i=1:p*q  %2D-LASM % 步骤2：生成2D-LASM混沌序列
+       x1(i+1)=sin(pai*u1*(y1(i)+3)*x1(i)*(1-x1(i)));  % 2D-LASM映射公式：通过x1(i)、y1(i)生成下一个状态x1(i+1)、y1(i+1)
+       y1(i+1)=sin(pai*u1*(x1(i+1)+3)*y1(i)*(1-y1(i)));
+    end
+    s1=y1(2:length(y1)); % 取y1序列的第2到最后一个元素（长度=p*q=3072）
+    [~,L]=sort(s1); % 步骤3：通过排序生成置乱索引 % 对s1排序，得到索引L（L是1×3072的向量，记录排序后的位置）
+    % 用混沌序列的随机性确定水印像素的新位置，实现 “打乱像素顺序” 的置乱效果。
+    
+    % 步骤4：根据索引L打乱水印像素
+    waterseq=reshape(watermark,1,p*q); % 将输入矩阵转为1×(p*q)的一维序列（拉平） 
+    for i=1:p*q
+        watershuffle(i)=waterseq(L(i));% 按L的顺序重新排列像素
+    end
+    str=reshape(watershuffle,p,q);% 将打乱的一维序列重塑为p×q的二维矩阵（输出）
+    % % 为什么取y1序列的第 2 到最后一个元素？
+    % % 这是由混沌序列的迭代特性决定的，目的是避免初始值的 “非随机性”，确保用于置乱的序列更符合混沌系统的统计特性。
+    % % 在encry2DLASM_1中，y1的生成逻辑是：
+    % % 初始值y1(1) = sk1(2)（直接来自密钥，是固定值，无随机性）；
+    % % 从i=1到i=p*q迭代生成y1(i+1)（通过混沌映射公式生成，具有随机性）。
+    % % 在 MATLAB 中，[B, L] = sort(A)的作用是：
+    % % B是数组A排序后的结果（从小到大）；
+    % % L是 “索引数组”，L(i)表示原始数组A中第i小的元素在A中的位置。
+    % % 代码中[~, L] = sort(s1)表示：忽略排序后的序列B（用~占位），只保留索引数组L，L的长度与s1相同（均为p*q）。
+    % A = [1,2,3,4];
+    % B = [4,3,2,1];
+    % B2 = [1,6,8,7];
+    % [C,L1] = sort(A);
+    % [D,L2] = sort(B);
+    % [~,L3] = sort(B2); 
+end
